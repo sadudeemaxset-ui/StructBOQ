@@ -138,10 +138,25 @@ class TakeoffCanvasTab(QWidget):
         self.lbl_file = QLabel("ยังไม่ได้เปิดไฟล์แบบแปลน")
         self.lbl_file.setStyleSheet("color: #475569; font-weight: bold;")
 
+        self.btn_prev_page = QPushButton("◀ หน้าก่อน")
+        self.btn_prev_page.setProperty("variant", "secondary")
+        self.btn_prev_page.setEnabled(False)
+
         self.sp_page = QSpinBox()
         self.sp_page.setPrefix("หน้า ")
         self.sp_page.setRange(1, 1)
         self.sp_page.setEnabled(False)
+
+        self.lbl_page_total = QLabel("/ 1 หน้า")
+        self.lbl_page_total.setStyleSheet("color: #334155; font-weight: bold;")
+
+        self.btn_next_page = QPushButton("หน้าถัดไป ▶")
+        self.btn_next_page.setProperty("variant", "secondary")
+        self.btn_next_page.setEnabled(False)
+
+        self.cb_page_jump = QComboBox()
+        self.cb_page_jump.setMinimumWidth(150)
+        self.cb_page_jump.setEnabled(False)
 
         self.cb_dpi = QComboBox()
         self.cb_dpi.addItems(["150 DPI", "200 DPI", "300 DPI"])
@@ -155,7 +170,11 @@ class TakeoffCanvasTab(QWidget):
 
         bar1.addWidget(self.btn_open)
         bar1.addWidget(self.lbl_file, stretch=1)
+        bar1.addWidget(self.btn_prev_page)
         bar1.addWidget(self.sp_page)
+        bar1.addWidget(self.lbl_page_total)
+        bar1.addWidget(self.btn_next_page)
+        bar1.addWidget(self.cb_page_jump)
         bar1.addWidget(self.cb_dpi)
         bar1.addWidget(self.btn_zoom_in)
         bar1.addWidget(self.btn_zoom_out)
@@ -238,15 +257,18 @@ class TakeoffCanvasTab(QWidget):
         root.addWidget(splitter, stretch=1)
 
         self.lbl_hint = QLabel(
-            "คำแนะนำ: 1) เปิดไฟล์ PDF/รูปภาพแบบแปลน  2) กด 'ตั้งมาตราส่วน' แล้วคลิก 2 จุดที่ทราบระยะจริงบนแบบ  "
-            "3) เลือกเครื่องมือวัดความยาว / พื้นที่ / นับจำนวน แล้วกด 'ส่งค่าเข้าถอดแบบ'"
+            "คำแนะนำ: 1) เปิดไฟล์ PDF/รูปภาพแบบแปลน (รองรับหลายหน้า — ใช้ปุ่ม ◀/▶ หรือเลือกหน้า)  "
+            "2) กด 'ตั้งมาตราส่วน' แล้วคลิก 2 จุดที่ทราบระยะจริงบนแบบ  3) วัดระยะ/พื้นที่/นับจุด แล้วส่งเข้าถอดแบบ"
         )
         self.lbl_hint.setProperty("role", "summary-bar")
         root.addWidget(self.lbl_hint)
 
         # Wiring
         self.btn_open.clicked.connect(self._open_plan)
-        self.sp_page.valueChanged.connect(self._render_current_page)
+        self.btn_prev_page.clicked.connect(lambda: self.go_to_page(self.sp_page.value() - 1))
+        self.btn_next_page.clicked.connect(lambda: self.go_to_page(self.sp_page.value() + 1))
+        self.sp_page.valueChanged.connect(self._on_page_spin_changed)
+        self.cb_page_jump.currentIndexChanged.connect(self._on_page_jump_changed)
         self.cb_dpi.currentIndexChanged.connect(self._render_current_page)
         self.btn_zoom_in.clicked.connect(lambda: self.view.scale(1.2, 1.2))
         self.btn_zoom_out.clicked.connect(lambda: self.view.scale(1 / 1.2, 1 / 1.2))
@@ -282,8 +304,40 @@ class TakeoffCanvasTab(QWidget):
             return
         self.load_plan_file(path)
 
-    def load_plan_file(self, path: str) -> bool:
-        """Programmatically open a PDF or image plan file on the canvas."""
+    def go_to_page(self, page_1based: int) -> None:
+        if not self._doc:
+            return
+        pg = max(1, min(self._doc.page_count, int(page_1based)))
+        if pg != self.sp_page.value():
+            self.sp_page.setValue(pg)
+
+    def _on_page_spin_changed(self, pg: int) -> None:
+        self._sync_page_controls(pg)
+        self._render_current_page()
+        self._fit_view()
+
+    def _on_page_jump_changed(self, idx: int) -> None:
+        pg = self.cb_page_jump.itemData(idx)
+        if isinstance(pg, int) and pg != self.sp_page.value():
+            self.sp_page.setValue(pg)
+
+    def _sync_page_controls(self, pg: int) -> None:
+        total = self._doc.page_count if self._doc else 1
+        self.btn_prev_page.setEnabled(total > 1 and pg > 1)
+        self.btn_next_page.setEnabled(total > 1 and pg < total)
+        self.cb_page_jump.blockSignals(True)
+        j_idx = self.cb_page_jump.findData(pg)
+        if j_idx >= 0:
+            self.cb_page_jump.setCurrentIndex(j_idx)
+        self.cb_page_jump.blockSignals(False)
+
+    def load_plan_file(
+        self,
+        path: str,
+        initial_page: int = 1,
+        highlight_pages: Optional[List[int]] = None,
+    ) -> bool:
+        """Programmatically open a PDF or image plan file on the canvas with multi-page navigation."""
         try:
             if self._doc:
                 self._doc.close()
@@ -292,12 +346,32 @@ class TakeoffCanvasTab(QWidget):
             QMessageBox.critical(self, "เปิดไฟล์ไม่สำเร็จ", str(exc))
             return False
 
-        self.lbl_file.setText(Path(path).name)
+        total = max(1, self._doc.page_count)
+        start_pg = max(1, min(total, int(initial_page)))
+        hl_set = set(highlight_pages or [])
+
+        self.lbl_file.setText(f"{Path(path).name} ({total} หน้า)" if total > 1 else Path(path).name)
+        self.lbl_page_total.setText(f"/ {total} หน้า")
+
         self.sp_page.blockSignals(True)
-        self.sp_page.setRange(1, max(1, self._doc.page_count))
-        self.sp_page.setValue(1)
-        self.sp_page.setEnabled(self._doc.page_count > 1)
+        self.sp_page.setRange(1, total)
+        self.sp_page.setValue(start_pg)
+        self.sp_page.setEnabled(total > 1)
         self.sp_page.blockSignals(False)
+
+        self.cb_page_jump.blockSignals(True)
+        self.cb_page_jump.clear()
+        scans = self._doc.scan_all_pages() if total > 1 else []
+        for p_num in range(1, total + 1):
+            star = "★ " if p_num in hl_set else ""
+            snip = ""
+            if scans and p_num <= len(scans) and scans[p_num - 1].has_text:
+                snip = f" — {scans[p_num - 1].title_snippet[:24]}"
+            self.cb_page_jump.addItem(f"{star}หน้า {p_num}{snip}", p_num)
+        self.cb_page_jump.setEnabled(total > 1)
+        self.cb_page_jump.blockSignals(False)
+
+        self._sync_page_controls(start_pg)
         self._px_per_meter = 0.0
         self.lbl_scale.setText("มาตราส่วน: ยังไม่ได้ตั้งค่า")
         self._render_current_page()

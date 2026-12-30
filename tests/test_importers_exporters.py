@@ -139,6 +139,28 @@ class TestImportersAndExporters(unittest.TestCase):
             self.assertTrue(out.exists())
             self.assertGreater(out.stat().st_size, 3000)
 
+    def test_multipage_pdf_page_classifier_and_ranges(self) -> None:
+        from structboq.importers.plan_loader import (
+            classify_page_text,
+            format_page_ranges,
+            parse_page_ranges,
+        )
+
+        p1 = classify_page_text("S-01 แบบแปลนโครงสร้างฐานรากและคานคอดิน FOUNDATION PLAN", page_num=1)
+        p2 = classify_page_text("S-03 รูปตัดโครงสร้าง A-A SECTION แสดงระดับชั้นและบันได", page_num=3)
+        p3 = classify_page_text("S-04 แบบขยายคาน B1-B2 และตารางเสา BEAM SCHEDULE DB16 RB6@0.15", page_num=4)
+        p4 = classify_page_text("", page_num=5)  # scanned raster page with no text
+
+        self.assertEqual(p1.detected_role, "plan")
+        self.assertEqual(p2.detected_role, "section")
+        self.assertEqual(p3.detected_role, "detail")
+        self.assertEqual(p4.detected_role, "unknown")
+        self.assertFalse(p4.has_text)
+        self.assertIn("S-04", p3.title_snippet)
+
+        self.assertEqual(format_page_ranges([1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8")
+        self.assertEqual(parse_page_ranges("1-3, 5, 7-8", max_page=10), [1, 2, 3, 5, 7, 8])
+
 
 if __name__ == "__main__":
     unittest.main()

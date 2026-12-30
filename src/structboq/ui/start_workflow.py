@@ -124,11 +124,20 @@ class StartWorkflowTab(QWidget):
         dz_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         dz_lay.addWidget(dz_lbl)
 
+        btn_row0 = QHBoxLayout()
+        self.btn_add_multi_pdf = QPushButton("📄 + แนบไฟล์ PDF รวมหลายหน้า (สแกนแยก Plan / Section / Detail อัตโนมัติ)")
+        self.btn_add_multi_pdf.setProperty("variant", "accent")
+        self.btn_add_multi_pdf.setMinimumHeight(34)
+        btn_row0.addWidget(self.btn_add_multi_pdf)
+        dz_lay.addLayout(btn_row0)
+
         btn_row1 = QHBoxLayout()
-        self.btn_add_plan = QPushButton("+ แนบแบบ Plan (แปลน)")
-        self.btn_add_plan.setProperty("variant", "accent")
-        self.btn_add_sec = QPushButton("+ แนบแบบ Section (รูปตัด)")
-        self.btn_add_det = QPushButton("+ แนบแบบ Detail (แบบขยาย)")
+        self.btn_add_plan = QPushButton("+ แนบหน้า Plan (แปลน)")
+        self.btn_add_plan.setProperty("variant", "secondary")
+        self.btn_add_sec = QPushButton("+ แนบหน้า Section (รูปตัด)")
+        self.btn_add_sec.setProperty("variant", "secondary")
+        self.btn_add_det = QPushButton("+ แนบหน้า Detail (แบบขยาย)")
+        self.btn_add_det.setProperty("variant", "secondary")
         btn_row1.addWidget(self.btn_add_plan)
         btn_row1.addWidget(self.btn_add_sec)
         btn_row1.addWidget(self.btn_add_det)
@@ -148,8 +157,11 @@ class StartWorkflowTab(QWidget):
         list_hdr = QHBoxLayout()
         list_hdr.addWidget(QLabel("<b>รายการแบบที่แนบ (เปลี่ยนประเภท Plan/Section/Detail และช่วงหน้าได้โดยตรง):</b>"))
         list_hdr.addStretch()
+        self.btn_split_pdf = QPushButton("🔍 สแกน/เลือกหน้า PDF")
+        self.btn_split_pdf.setProperty("variant", "secondary")
         self.btn_remove_plan = QPushButton("ลบไฟล์ที่เลือก")
         self.btn_remove_plan.setProperty("variant", "danger")
+        list_hdr.addWidget(self.btn_split_pdf)
         list_hdr.addWidget(self.btn_remove_plan)
         left_lay.addLayout(list_hdr)
 
@@ -177,7 +189,14 @@ class StartWorkflowTab(QWidget):
         right_lay.setSpacing(10)
 
         right_lay.addWidget(QLabel("<b>หมวดงานโครงสร้างที่ต้องการถอดแบบ:</b>"))
-        cat_grid = QGridLayout()
+        cat_card = QFrame()
+        cat_card.setStyleSheet(
+            "QFrame { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; }"
+        )
+        cat_grid = QGridLayout(cat_card)
+        cat_grid.setContentsMargins(10, 8, 10, 8)
+        cat_grid.setHorizontalSpacing(14)
+        cat_grid.setVerticalSpacing(6)
         self.chk_footing = QCheckBox("ฐานราก / เสาเข็ม / ดินขุด")
         self.chk_column = QCheckBox("เสา และ ตอม่อ คสล.")
         self.chk_beam = QCheckBox("คาน คสล.")
@@ -192,8 +211,9 @@ class StartWorkflowTab(QWidget):
         ]
         for idx, (_, chk) in enumerate(self._cat_checks):
             chk.setChecked(True)
+            chk.setStyleSheet("color: #0f172a; font-weight: 600;")
             cat_grid.addWidget(chk, idx // 2, idx % 2)
-        right_lay.addLayout(cat_grid)
+        right_lay.addWidget(cat_card)
 
         spec_row = QHBoxLayout()
         spec_row.addWidget(QLabel("กำลังอัดคอนกรีตตามแบบ:"))
@@ -258,11 +278,13 @@ class StartWorkflowTab(QWidget):
 
         # Wiring
         self.drop_zone.files_dropped.connect(lambda paths: self._handle_paths(paths, role_override=None))
+        self.btn_add_multi_pdf.clicked.connect(self._browse_multi_pdf)
         self.btn_add_plan.clicked.connect(lambda: self._browse_visual("plan"))
         self.btn_add_sec.clicked.connect(lambda: self._browse_visual("section"))
         self.btn_add_det.clicked.connect(lambda: self._browse_visual("detail"))
         self.btn_add_cad.clicked.connect(self._browse_cad)
         self.btn_demo.clicked.connect(self._attach_demo_set)
+        self.btn_split_pdf.clicked.connect(self._open_pdf_classifier_for_selected)
         self.btn_remove_plan.clicked.connect(self._remove_selected_plan)
         self.plan_table.itemChanged.connect(self._on_page_range_edited)
         self.btn_start.clicked.connect(self._on_start_clicked)
@@ -310,6 +332,7 @@ class StartWorkflowTab(QWidget):
 
             self.plan_table.setItem(r, 3, it_pages)
             self.plan_table.setItem(r, 4, it_sum)
+            self.plan_table.setRowHeight(r, 34)
         self._populating = False
 
     def _on_role_changed(self, row_idx: int, combo: QComboBox) -> None:
@@ -325,6 +348,16 @@ class StartWorkflowTab(QWidget):
         if 0 <= r < len(self.project.attached_plans):
             self.project.attached_plans[r].page_range = item.text().strip() or "1"
             self.data_changed.emit()
+
+    def _browse_multi_pdf(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "เลือกไฟล์ PDF แบบก่อสร้าง (รองรับหลายหน้า — สแกนแยก Plan/Section/Detail อัตโนมัติ)",
+            "",
+            "ไฟล์ PDF (*.pdf)",
+        )
+        if paths:
+            self._handle_paths(paths, role_override=None)
 
     def _browse_visual(self, role: str) -> None:
         role_title = dict(SHEET_ROLE_OPTIONS).get(role, role)
@@ -381,6 +414,58 @@ class StartWorkflowTab(QWidget):
         self.refresh()
         self.data_changed.emit()
 
+    def _classify_multipage_pdf(self, pdf_path: Path, prompt_reason: str = "") -> bool:
+        """Open visual page classifier for a multi-page PDF and replace/add role attachments."""
+        from ..importers.plan_loader import parse_page_ranges
+        from .pdf_page_wizard import PdfPageClassifierDialog
+
+        # Gather any existing assignments for this exact PDF path
+        existing_map: dict[int, str] = {}
+        for att in self.project.attached_plans:
+            if att.file_type == "pdf" and att.filepath == str(pdf_path):
+                for pg in parse_page_ranges(att.page_range):
+                    existing_map[pg] = att.sheet_role
+
+        dlg = PdfPageClassifierDialog(
+            pdf_path,
+            initial_assignments=existing_map or None,
+            prompt_reason=prompt_reason,
+            parent=self,
+        )
+        if dlg.exec():
+            new_atts = dlg.get_role_attachments()
+            if new_atts:
+                # Remove old entries for this same PDF so there are no duplicates
+                self.project.attached_plans = [
+                    a for a in self.project.attached_plans
+                    if not (a.file_type == "pdf" and a.filepath == str(pdf_path))
+                ]
+                self.project.attached_plans.extend(new_atts)
+                self.refresh()
+                self.data_changed.emit()
+                return True
+        return False
+
+    def _open_pdf_classifier_for_selected(self) -> None:
+        row = self.plan_table.currentRow()
+        target_pdf: Path | None = None
+        if 0 <= row < len(self.project.attached_plans):
+            att = self.project.attached_plans[row]
+            if att.file_type == "pdf" and att.filepath and Path(att.filepath).exists():
+                target_pdf = Path(att.filepath)
+        if target_pdf is None:
+            # Fallback to first real PDF attached
+            for att in self.project.attached_plans:
+                if att.file_type == "pdf" and att.filepath and Path(att.filepath).exists():
+                    target_pdf = Path(att.filepath)
+                    break
+        if target_pdf is None:
+            QMessageBox.information(
+                self, "แจ้งเตือน", "กรุณาแนบไฟล์ PDF จากเครื่องก่อน แล้วจึงกดสแกน/เลือกหน้า PDF"
+            )
+            return
+        self._classify_multipage_pdf(target_pdf)
+
     def _handle_paths(self, paths: List[str], role_override: str | None) -> None:
         for raw in paths:
             p = Path(raw)
@@ -406,24 +491,45 @@ class StartWorkflowTab(QWidget):
                     )
                 )
             elif ext == ".pdf":
-                pages_str = "1"
+                page_count = 1
                 summary = "ไฟล์ PDF แบบแปลน"
                 try:
                     with PlanDocument(p) as doc:
-                        pages_str = f"1-{doc.page_count}" if doc.page_count > 1 else "1"
-                        summary = f"PDF จำนวน {doc.page_count} หน้า"
+                        page_count = doc.page_count
+                        if page_count == 1:
+                            scans = doc.scan_all_pages()
+                            if scans and scans[0].detected_role != "unknown" and role_override is None:
+                                role = scans[0].detected_role
+                            summary = f"PDF 1 หน้า — {scans[0].title_snippet}" if scans else "PDF 1 หน้า"
                 except Exception as exc:
                     summary = f"PDF ({exc})"
-                self.project.attached_plans.append(
-                    PlanAttachment(
-                        filepath=str(p),
-                        filename=p.name,
-                        file_type="pdf",
-                        sheet_role=role,
-                        page_range=pages_str,
-                        summary=summary,
+
+                if page_count > 1:
+                    # Multi-page PDF: auto-scan every page and ask user to verify Plan/Section/Detail!
+                    if self._classify_multipage_pdf(p):
+                        continue
+                    # If user canceled the wizard, still attach full range under chosen role
+                    self.project.attached_plans.append(
+                        PlanAttachment(
+                            filepath=str(p),
+                            filename=p.name,
+                            file_type="pdf",
+                            sheet_role=role,
+                            page_range=f"1-{page_count}",
+                            summary=f"PDF {page_count} หน้า (กด 'สแกน/เลือกหน้า PDF' เพื่อแยกหน้า Plan/Section/Detail)",
+                        )
                     )
-                )
+                else:
+                    self.project.attached_plans.append(
+                        PlanAttachment(
+                            filepath=str(p),
+                            filename=p.name,
+                            file_type="pdf",
+                            sheet_role=role,
+                            page_range="1",
+                            summary=summary,
+                        )
+                    )
             elif ext in PlanDocument.SUPPORTED_IMAGE_EXTS:
                 self.project.attached_plans.append(
                     PlanAttachment(
@@ -469,6 +575,34 @@ class StartWorkflowTab(QWidget):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
+
+        # If a real multi-page PDF is attached and NO Detail page was assigned yet, ask the user!
+        has_detail = any(a.sheet_role == "detail" for a in self.project.attached_plans)
+        if not has_detail:
+            real_pdfs = [
+                Path(a.filepath)
+                for a in self.project.attached_plans
+                if a.file_type == "pdf" and a.filepath and Path(a.filepath).exists()
+            ]
+            if real_pdfs:
+                try:
+                    with PlanDocument(real_pdfs[0]) as doc:
+                        is_multi = doc.page_count > 1
+                except Exception:
+                    is_multi = False
+                if is_multi:
+                    reply = QMessageBox.question(
+                        self,
+                        "ยังไม่ได้ระบุหน้าแบบขยาย (Detail)",
+                        f"ไฟล์ '{real_pdfs[0].name}' มีหลายหน้า แต่ยังไม่ได้ระบุว่าจะใช้หน้าแบบขยาย (Detail) ที่หน้าไหน\n\n"
+                        "ต้องการเปิดหน้าต่างดูตัวอย่างและเลือกหน้า Detail ตอนนี้หรือไม่?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    )
+                    if reply == QMessageBox.StandardButton.Yes:
+                        self._classify_multipage_pdf(
+                            real_pdfs[0],
+                            prompt_reason="กรุณาระบุว่าจะใช้หน้าแบบขยาย (Detail) ที่หน้าไหน (พร้อมตรวจสอบหน้า Plan และ Section)",
+                        )
 
         self.project.enabled_categories = [
             key for key, chk in self._cat_checks if chk.isChecked()

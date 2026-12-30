@@ -89,9 +89,12 @@ class SheetRoleTakeoffSubTab(QWidget):
 
         self.btn_load_sheet = QPushButton("เปิดหน้านี้บนพื้นที่วัด")
         self.btn_load_sheet.setProperty("variant", "secondary")
+        self.btn_pick_pdf_pages = QPushButton("🔍 สแกน/เลือกหน้า PDF")
+        self.btn_pick_pdf_pages.setProperty("variant", "secondary")
         self.btn_assign_new = QPushButton(f"+ เพิ่มไฟล์เป็น {role.title()}")
         self.btn_assign_new.setProperty("variant", "accent")
         top.addWidget(self.btn_load_sheet)
+        top.addWidget(self.btn_pick_pdf_pages)
         top.addWidget(self.btn_assign_new)
         bar_lay.addLayout(top)
 
@@ -111,6 +114,7 @@ class SheetRoleTakeoffSubTab(QWidget):
         self.cb_sheet.currentIndexChanged.connect(self._on_sheet_selected)
         self.ed_pages.editingFinished.connect(self._on_pages_edited)
         self.btn_load_sheet.clicked.connect(self._load_selected_sheet)
+        self.btn_pick_pdf_pages.clicked.connect(self._open_pdf_picker)
         self.btn_assign_new.clicked.connect(self._assign_new_file)
         self.canvas.data_changed.connect(self.data_changed.emit)
 
@@ -159,9 +163,69 @@ class SheetRoleTakeoffSubTab(QWidget):
             self.refresh()
             self.data_changed.emit()
 
+    def _open_pdf_picker(self) -> None:
+        """Let user pick/re-assign Plan, Section, Detail pages from any attached multi-page PDF."""
+        from ..importers.plan_loader import parse_page_ranges
+        from .pdf_page_wizard import PdfPageClassifierDialog
+
+        target_pdf: Path | None = None
+        att = self._selected_attachment()
+        if att and att.file_type == "pdf" and att.filepath and Path(att.filepath).exists():
+            target_pdf = Path(att.filepath)
+        if target_pdf is None:
+            for a in self.project.attached_plans:
+                if a.file_type == "pdf" and a.filepath and Path(a.filepath).exists():
+                    target_pdf = Path(a.filepath)
+                    break
+        if target_pdf is None:
+            self._assign_new_file()
+            return
+
+        existing_map = {}
+        for a in self.project.attached_plans:
+            if a.file_type == "pdf" and a.filepath == str(target_pdf):
+                for pg in parse_page_ranges(a.page_range):
+                    existing_map[pg] = a.sheet_role
+
+        dlg = PdfPageClassifierDialog(
+            target_pdf,
+            initial_assignments=existing_map or None,
+            prompt_reason=f"เลือกหน้าที่ต้องการใช้สำหรับ {self.role.title()} (พร้อมตรวจสอบ Plan / Section / Detail)",
+            parent=self,
+        )
+        if dlg.exec():
+            new_atts = dlg.get_role_attachments()
+            if new_atts:
+                self.project.attached_plans = [
+                    a for a in self.project.attached_plans
+                    if not (a.file_type == "pdf" and a.filepath == str(target_pdf))
+                ]
+                self.project.attached_plans.extend(new_atts)
+                self.refresh()
+                self._load_selected_sheet()
+                self.data_changed.emit()
+
     def _load_selected_sheet(self) -> None:
+        from ..importers.plan_loader import parse_page_ranges
+
         att = self._selected_attachment()
         if not att:
+            # If a multi-page PDF exists in another role, offer to pick which page to use here!
+            other_pdfs = [
+                a for a in self.project.attached_plans
+                if a.file_type == "pdf" and a.filepath and Path(a.filepath).exists()
+            ]
+            if other_pdfs:
+                reply = QMessageBox.question(
+                    self,
+                    f"ยังไม่ได้ระบุหน้า {self.role.title()}",
+                    f"ยังไม่ได้ระบุว่าจะใช้หน้า {self.role.title()} จากไฟล์ '{other_pdfs[0].filename}' ที่หน้าไหน\n"
+                    "ต้องการเปิดหน้าต่างเลือกหน้า PDF ตอนนี้หรือไม่?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    self._open_pdf_picker()
+                return
             QMessageBox.information(
                 self, "แจ้งเตือน", f"ยังไม่มีไฟล์ที่ระบุเป็น {self.role.title()} — กดปุ่ม '+ เพิ่มไฟล์' ด้านขวา"
             )
@@ -174,13 +238,9 @@ class SheetRoleTakeoffSubTab(QWidget):
                 "เพื่อเลือกไฟล์ภาพ/PDF จริงจากเครื่องได้",
             )
             return
-        if self.canvas.load_plan_file(att.filepath):
-            # Jump to first page in page_range if numeric
-            first_tok = (att.page_range or "1").split("-")[0].split(",")[0].strip()
-            if first_tok.isdigit():
-                pg = int(first_tok)
-                if 1 <= pg <= self.canvas.sp_page.maximum():
-                    self.canvas.sp_page.setValue(pg)
+        pages = parse_page_ranges(att.page_range)
+        first_pg = pages[0] if pages else 1
+        self.canvas.load_plan_file(att.filepath, initial_page=first_pg, highlight_pages=pages)
 
     def _assign_new_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -199,6 +259,22 @@ class SheetRoleTakeoffSubTab(QWidget):
         if ftype == "pdf":
             try:
                 with PlanDocument(p) as doc:
+                    if doc.page_count > 1:
+                        from .pdf_page_wizard import PdfPageClassifierDialog
+
+                        dlg = PdfPageClassifierDialog(
+                            p,
+                            prompt_reason=f"พบ PDF {doc.page_count} หน้า — กรุณาระบุว่าหน้าไหนเป็น Plan, Section และ Detail",
+                            parent=self,
+                        )
+                        if dlg.exec():
+                            new_atts = dlg.get_role_attachments()
+                            if new_atts:
+                                self.project.attached_plans.extend(new_atts)
+                                self.refresh()
+                                self._load_selected_sheet()
+                                self.data_changed.emit()
+                                return
                     page_range = f"1-{doc.page_count}" if doc.page_count > 1 else "1"
                     summary = f"{self.role.title()}: PDF {doc.page_count} หน้า"
             except Exception as exc:
@@ -365,11 +441,15 @@ class TakeoffWorkspaceTab(QWidget):
         )
 
     def load_initial_sheets(self) -> None:
-        """Auto-load the first visual sheet into Plan/Section/Detail canvases if available."""
+        """Auto-load the first visual sheet into Plan/Section/Detail canvases on their assigned pages."""
+        from ..importers.plan_loader import parse_page_ranges
+
         for sub in (self.plan_sub, self.section_sub, self.detail_sub):
             att = sub._selected_attachment()
             if att and att.file_type in ("pdf", "image") and att.filepath and Path(att.filepath).exists():
-                sub.canvas.load_plan_file(att.filepath)
+                pages = parse_page_ranges(att.page_range)
+                first_pg = pages[0] if pages else 1
+                sub.canvas.load_plan_file(att.filepath, initial_page=first_pg, highlight_pages=pages)
 
     def _on_sub_changed(self) -> None:
         self.refresh()
