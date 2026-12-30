@@ -1,0 +1,89 @@
+name: Build & Release StructBOQ Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.0) — leave empty to build artifact only"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Run unit tests (zero-dep stdlib)
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "src"
+          python -m unittest discover -s tests -v
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build standalone StructBOQ.exe
+        run: python scripts/build_exe.py
+
+      - name: Verify StructBOQ.exe exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/StructBOQ.exe")) {
+            Write-Error "dist/StructBOQ.exe was not created!"
+            exit 1
+          }
+          Get-Item "dist/StructBOQ.exe" | Select-Object Name, Length, LastWriteTime
+
+      - name: Upload StructBOQ.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StructBOQ-Windows-EXE
+          path: dist/StructBOQ.exe
+
+      - name: Determine Release Tag
+        id: rel
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            "tag=${{ github.ref_name }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif ("${{ inputs.release_tag }}" -ne "") {
+            "tag=${{ inputs.release_tag }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "tag=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Publish GitHub Release with StructBOQ.exe
+        if: steps.rel.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.rel.outputs.tag }}"
+          $notes = @"
+          ## StructBOQ $tag (Windows Standalone .exe)
+
+          - ดับเบิลคลิก **`StructBOQ.exe`** เปิดใช้งานได้ทันที ไม่ต้องติดตั้ง Python
+          - รองรับการอัปเดตอัตโนมัติในตัวโปรแกรม (**ช่วยเหลือ → ตรวจสอบอัปเดต**) โดยไม่ต้องลงใหม่
+          - ครบ 3 ขั้นตอน: 1. ใส่แบบ (Plan/Section/Detail) → 2. ถอดแบบ + เหล็ก 3 มิติ + แผนตัดเหล็ก 10 ม. → 3. ประเมินราคา BOQ (ส่งออก Excel 5 ชีต & PDF)
+          "@
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag dist/StructBOQ.exe --clobber
+          } else {
+            gh release create $tag dist/StructBOQ.exe --title "StructBOQ $tag" --notes $notes
+          }
